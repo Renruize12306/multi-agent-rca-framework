@@ -1,0 +1,291 @@
+# Agent Configuration Schema
+#
+# Defines the hierarchical YAML configuration structure for the
+# Multi-Agent RCA Framework. Configuration supports global defaults
+# with per-agent overrides for model selection, tool assignment,
+# conversation management, and MCP server integration.
+#
+# Validated at load time via Pydantic models.
+
+schema_version: "1.0.0"
+
+# ──────────────────────────────────────────────
+# Global Agent Defaults
+# ──────────────────────────────────────────────
+agent:
+  description: >
+    Default settings applied to all agents unless overridden
+    at the per-agent level.
+  properties:
+    model:
+      provider:
+        type: string
+        type: string
+        description: LLM provider backend (pluggable — any supported provider)
+      model_id:
+        type: string
+        default: "<your-model-id>"
+        description: Model identifier (provider-specific)
+      temperature:
+        type: number
+        minimum: 0.0
+        maximum: 1.0
+        default: 0.1
+        description: Sampling temperature (lower = more deterministic)
+      max_tokens:
+        type: integer
+        default: 4096
+        description: Maximum output tokens per model call
+    conversation_manager:
+      type:
+        type: string
+        enum: [default, rca]
+        default: default
+        description: >
+          Context management strategy.
+          "default": standard conversation history.
+          "rca": intelligent compression preserving initial prompt and recent messages.
+      recent_messages_count:
+        type: integer
+        default: 10
+        description: Number of recent messages always preserved (RCA manager)
+      tool_result_size_threshold:
+        type: integer
+        default: 10000
+        description: >
+          Tool results exceeding this byte count are candidates for
+          compression (RCA manager)
+      context_ratio_threshold:
+        type: number
+        default: 0.3
+        description: >
+          Tool results consuming more than this fraction of total context
+          are compressed (RCA manager)
+    max_empty_response_retries:
+      type: integer
+      default: 2
+      description: Retries on empty model responses before failing
+
+# ──────────────────────────────────────────────
+# Per-Agent Overrides
+# ──────────────────────────────────────────────
+agents:
+  description: >
+    Per-agent configuration. Each key is an agent name.
+    Properties here override the global defaults.
+
+  prompt_validator:
+    description: Phase 0 — validates that user prompt contains sufficient information
+    properties:
+      model:
+        model_id:
+          type: string
+          default: "<your-cost-optimized-model>"
+          description: Lightweight model sufficient for prompt validation
+      tools: []
+      system_prompt_template:
+        type: string
+        description: Path to Jinja2 template for the validation prompt
+
+  context:
+    description: Phase 1 — builds domain-specific context without analysis
+    properties:
+      model:
+        model_id:
+          type: string
+          default: "<your-cost-optimized-model>"
+          description: Cost-optimized model for retrieval tasks
+      tools:
+        type: array
+        items:
+          type: string
+        default:
+          - "@<mcp_server_a>/search"
+          - "@<mcp_server_a>/get_file"
+          - "@<mcp_server_b>/search_metadata"
+          - "@<mcp_server_b>/get_document"
+        description: >
+          Tools available to the context agent.
+          Use @server_name/tool_name to reference MCP-provided tools.
+          Configure any MCP server that provides code search, documentation
+          lookup, or other domain-specific retrieval capabilities.
+      system_prompt_template:
+        type: string
+        description: Path to Jinja2 template for the context-building prompt
+      conversation_manager:
+        type:
+          default: default
+          description: Context agent typically does not need RCA-style compression
+
+  investigation:
+    description: Phase 2 — performs evidence-based technical investigation
+    properties:
+      model:
+        model_id:
+          type: string
+          default: "<your-high-capability-model>"
+          description: High-capability model for reasoning and analysis
+      agent_type:
+        type: string
+        enum: [standard, delegatable]
+        default: delegatable
+        description: Delegatable agents can spawn worker agents for subtasks
+      tools:
+        type: array
+        items:
+          type: string
+        default:
+          - <log_analysis_tool>
+          - <shell_execution_tool>
+          - <data_parser_tool>
+          - think
+          - delegate
+          - "@<mcp_server_a>/search"
+          - "@<mcp_server_a>/get_file"
+          - "@<mcp_server_b>/get_document"
+        description: >
+          Full tool set for investigation. Combines built-in Python tools
+          with MCP-provided tools. Replace placeholders with your own
+          MCP server names.
+      conversation_manager:
+        type:
+          default: rca
+        recent_messages_count:
+          default: 15
+        tool_result_size_threshold:
+          default: 10000
+      system_prompt_template:
+        type: string
+        description: Path to Jinja2 template for the investigation prompt
+
+# ──────────────────────────────────────────────
+# MCP Server Configuration
+# ──────────────────────────────────────────────
+mcpServers:
+  description: >
+    External MCP servers providing domain-specific tools.
+    Each server is lazily initialized on first tool access.
+  properties:
+    "[server_name]":
+      type:
+        type: string
+        enum: [stdio, http]
+        description: >
+          Transport mode.
+          "stdio": local process communication (development).
+          "http": remote HTTP+SSE connection (production).
+      # stdio-specific
+      command:
+        type: string
+        description: Executable to launch (stdio mode only)
+      args:
+        type: array
+        items:
+          type: string
+        description: Command arguments (stdio mode only)
+      env:
+        type: object
+        description: Environment variables for the MCP process (stdio mode only)
+      # http-specific
+      url:
+        type: string
+        format: uri
+        description: HTTP endpoint URL (http mode only)
+      headers:
+        type: object
+        description: Additional HTTP headers (http mode only)
+
+  example:
+    # Example: a code search MCP server running locally via stdio
+    my_code_search:
+      type: stdio
+      command: "<your-mcp-executable>"
+      args: ["--index-path", "/data/indexes"]
+    # Example: a documentation/runbook MCP server running as a remote service
+    my_docs:
+      type: http
+      url: "https://<your-docs-service>/mcp"
+      headers:
+        Authorization: "Bearer ${DOCS_API_TOKEN}"
+
+# ──────────────────────────────────────────────
+# Python Tool Configuration
+# ──────────────────────────────────────────────
+tools:
+  description: >
+    Configuration for built-in Python tools. Each tool has its own
+    configuration block. Add entries matching your tool implementations.
+  properties:
+    "<tool_name>":
+      description: >
+        Per-tool configuration. Common patterns include:
+        - Shell execution tools: allowed command lists, timeouts, output limits
+        - Log analysis tools: max lines, supported formats
+        - Data parsers: default file paths, format options
+      example:
+        # Shell execution tool
+        my_shell_tool:
+          allowed_commands:
+            type: array
+            description: Shell commands the agent is permitted to execute
+          timeout_seconds:
+            type: integer
+            default: 30
+            description: Per-command execution timeout
+          max_output_bytes:
+            type: integer
+            default: 100000
+            description: Maximum output size before truncation
+        # Log analysis tool
+        my_log_reader:
+          max_lines:
+            type: integer
+            default: 10000
+            description: Maximum lines to read from a single log file
+          supported_formats:
+            type: array
+            description: Recognized log formats for structured parsing
+
+# ──────────────────────────────────────────────
+# Report Configuration
+# ──────────────────────────────────────────────
+reports:
+  description: Report storage and management settings
+  properties:
+    database_path:
+      type: string
+      default: "~/.agentic-rca/reports.db"
+      description: Path to SQLite database file
+    report_template:
+      type: string
+      default: "templates/rca_report.md.j2"
+      description: Jinja2 template for report rendering
+    retention_days:
+      type: integer
+      default: 90
+      description: Auto-delete reports older than this (0 = no auto-delete)
+    export_formats:
+      type: array
+      items:
+        type: string
+      default: [markdown, json]
+      description: Supported export formats
+
+# ──────────────────────────────────────────────
+# Prompt Templates
+# ──────────────────────────────────────────────
+prompts:
+  description: Jinja2 template paths for agent system prompts
+  properties:
+    prompt_validator:
+      type: string
+      description: Template for Phase 0 prompt validation
+    context:
+      type: string
+      description: Template for Phase 1 context building
+    investigation:
+      type: string
+      description: Template for Phase 2 investigation
+    delegation:
+      type: string
+      description: Template for worker agent task instructions

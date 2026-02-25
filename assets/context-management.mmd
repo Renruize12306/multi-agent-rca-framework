@@ -1,0 +1,36 @@
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#2d3748', 'primaryTextColor': '#fff'}}}%%
+
+graph TB
+    subgraph Before["Before Compression"]
+        direction LR
+        IP1["Initial Prompt<br/>(incident)"]
+        M12["Msgs 1-2<br/>(tool call +<br/>15KB result)"]
+        M34["Msgs 3-4<br/>(reasoning +<br/>tool call)"]
+        M56["Msgs 5-6<br/>(25KB result +<br/>reasoning)"]
+        M78["Msgs 7-8<br/>(tool call +<br/>8KB result)"]
+        M910["Msgs 9-10<br/>(finding +<br/>analysis)"]
+
+        IP1 ~~~ M12 ~~~ M34 ~~~ M56 ~~~ M78 ~~~ M910
+    end
+
+    Before -->|"Context overflow triggered"| After
+
+    subgraph After["After Compression"]
+        direction LR
+        IP2["Initial Prompt<br/>(PRESERVED)"]
+        CS["Compressed<br/>Summary<br/>(Msgs 1-6 → ~2KB)"]
+        M7a["Msg 7<br/>(PRESERVED)"]
+        M8a["Msg 8<br/>(compressed to<br/>key findings)"]
+        M9a["Msg 9<br/>(PRESERVED)"]
+        M10a["Msg 10<br/>(PRESERVED)"]
+
+        IP2 ~~~ CS ~~~ M7a ~~~ M8a ~~~ M9a ~~~ M10a
+    end
+
+    classDef preserved fill:#48bb78,stroke:#38a169,color:#fff
+    classDef compressed fill:#ed8936,stroke:#dd6b20,color:#fff
+    classDef original fill:#4299e1,stroke:#2b6cb0,color:#fff
+
+    class IP1,M12,M34,M56,M78,M910 original
+    class IP2,M7a,M9a,M10a preserved
+    class CS,M8a compressed

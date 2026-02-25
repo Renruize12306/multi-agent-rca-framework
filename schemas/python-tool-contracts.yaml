@@ -1,0 +1,259 @@
+# Python Tool Contracts
+#
+# Defines the interface specification patterns for built-in Python tools
+# available to RCA agents. These are interface artifacts — they specify
+# the contract structure between agents and the framework's native tool
+# implementations.
+#
+# Each tool is registered in the Agent Tools Manager and can be assigned
+# to agents via the YAML configuration. The examples below illustrate
+# common tool categories; implement your own tools following these patterns.
+
+schema_version: "1.0.0"
+
+# ──────────────────────────────────────────────
+# Tool Category: Log Analysis
+# ──────────────────────────────────────────────
+# Read and filter log files with support for structured and unstructured
+# formats. Returns matching log entries with optional time range filtering
+# and pattern matching.
+
+tool_categories:
+  - category: log_analysis
+    description: >
+      Tools that read, filter, and parse log files. Supports multiple
+      log formats and returns structured entries for agent consumption.
+    interface_pattern:
+      input_schema:
+        type: object
+        properties:
+          path:
+            type: string
+            description: Absolute path to the log file
+          pattern:
+            type: string
+            description: >
+              Regex pattern to filter log entries.
+              Example: "ERROR|WARN|FATAL"
+          time_range:
+            type: object
+            properties:
+              start:
+                type: string
+                format: date-time
+                description: Start of time window (inclusive)
+              end:
+                type: string
+                format: date-time
+                description: End of time window (inclusive)
+            description: >
+              Filter entries within a time range. Requires the log
+              format to include parseable timestamps.
+          max_lines:
+            type: integer
+            default: 10000
+            description: Maximum number of lines to return
+          format:
+            type: string
+            enum: [auto, plaintext, json, syslog]
+            default: auto
+            description: >
+              Log format hint. "auto" attempts format detection.
+          context_lines:
+            type: integer
+            default: 0
+            description: Number of surrounding lines to include with each match
+        required: [path]
+      output_schema:
+        type: object
+        properties:
+          entries:
+            type: array
+            items:
+              type: object
+              properties:
+                line_number:
+                  type: integer
+                timestamp:
+                  type: string
+                  description: Parsed timestamp (if available)
+                level:
+                  type: string
+                  description: Log level (if parseable)
+                content:
+                  type: string
+                  description: Raw log line content
+          total_lines:
+            type: integer
+            description: Total lines in the file
+          matched_lines:
+            type: integer
+            description: Number of lines matching the filter
+          truncated:
+            type: boolean
+            description: Whether output was truncated due to max_lines
+
+  # ──────────────────────────────────────────────
+  # Tool Category: Shell Execution
+  # ──────────────────────────────────────────────
+  # Execute allowed shell commands for data extraction. Commands are
+  # restricted to a configurable allowlist for security.
+
+  - category: shell_execution
+    description: >
+      Tools that execute sandboxed shell commands for data extraction.
+      Commands are restricted to a configurable allowlist. Returns
+      stdout, stderr, and exit code.
+    interface_pattern:
+      input_schema:
+        type: object
+        properties:
+          command:
+            type: string
+            description: >
+              Shell command to execute. Must use only allowed commands.
+          timeout:
+            type: integer
+            default: 30
+            description: Execution timeout in seconds
+        required: [command]
+      output_schema:
+        type: object
+        properties:
+          stdout:
+            type: string
+            description: Standard output (truncated if exceeds max_output_bytes)
+          stderr:
+            type: string
+            description: Standard error output
+          exit_code:
+            type: integer
+            description: Process exit code (0 = success)
+          truncated:
+            type: boolean
+            description: Whether stdout was truncated
+      security_notes: >
+        Command validation occurs before execution. The command string is
+        parsed and the first token is checked against the allowed_commands
+        list in configuration. Pipe chains are validated — every command
+        in the pipeline must be on the allowlist. Shell metacharacters
+        for command substitution ($(), ``) are rejected.
+
+  # ──────────────────────────────────────────────
+  # Tool Category: Data Parsing
+  # ──────────────────────────────────────────────
+  # Parse structured or binary data files into structured records
+  # for agent analysis (e.g., login sessions, audit trails, binary logs).
+
+  - category: data_parsing
+    description: >
+      Tools that parse structured or binary data files into structured
+      records. Examples include login session parsers, audit trail readers,
+      or binary log decoders.
+    interface_pattern:
+      input_schema:
+        type: object
+        properties:
+          path:
+            type: string
+            description: Path to the data file
+          filters:
+            type: object
+            description: >
+              Key-value filters to narrow results (e.g., user, record type,
+              time range). Filter keys depend on the data format.
+        required: []
+      output_schema:
+        type: object
+        properties:
+          records:
+            type: array
+            items:
+              type: object
+              description: >
+                Structured record with fields specific to the data format.
+                Common fields: timestamps, identifiers, status, duration.
+          total_records:
+            type: integer
+
+# ──────────────────────────────────────────────
+# Framework Tools (built-in, not customizable)
+# ──────────────────────────────────────────────
+# These tools are part of the framework itself and are available
+# to all agents. They support the agent's reasoning and delegation
+# capabilities.
+
+framework_tools:
+  - name: think
+    description: >
+      Agent scratchpad for structured reasoning. The agent uses this
+      tool to record observations, hypotheses, and evidence chains
+      before forming conclusions. Content is preserved in the
+      conversation history but not included in the final report
+      unless explicitly referenced.
+    input_schema:
+      type: object
+      properties:
+        thought:
+          type: string
+          description: >
+            Free-form reasoning text. Best practice: record specific
+            evidence references (log lines, code paths) alongside
+            observations to ensure traceability.
+      required: [thought]
+    output_schema:
+      type: object
+      properties:
+        acknowledged:
+          type: boolean
+          description: Always true — confirms the thought was recorded
+
+  - name: delegate
+    description: >
+      Spawn a focused worker agent to handle a self-contained subtask.
+      The worker receives a clone of the parent's conversation manager
+      and the parent's original prompt for context. The worker executes
+      independently and returns its findings.
+    input_schema:
+      type: object
+      properties:
+        task_description:
+          type: string
+          description: >
+            Clear, specific description of the subtask.
+        context:
+          type: string
+          description: >
+            Additional context from the parent investigation that the
+            worker needs. Keep concise — the worker also receives the
+            original incident prompt.
+        tools:
+          type: array
+          items:
+            type: string
+          description: >
+            Optional tool subset for the worker. If omitted, the worker
+            inherits the parent's full tool set.
+      required: [task_description]
+    output_schema:
+      type: object
+      properties:
+        findings:
+          type: string
+          description: Worker agent's analysis results
+        evidence_references:
+          type: array
+          items:
+            type: string
+          description: Specific evidence cited by the worker
+        status:
+          type: string
+          enum: [completed, partial, failed]
+          description: Whether the worker completed its subtask
+        token_usage:
+          type: object
+          properties:
+            input_tokens:
+              type: integer
+            output_tokens:
+              type: integer

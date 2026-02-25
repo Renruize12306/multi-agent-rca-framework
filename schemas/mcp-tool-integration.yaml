@@ -1,0 +1,171 @@
+# MCP Tool Integration Schema
+#
+# Defines how the Multi-Agent RCA Framework integrates with external
+# MCP servers. This is an interface artifact — it specifies the
+# discovery, registration, and access patterns for MCP-provided tools,
+# not the MCP servers themselves.
+#
+# MCP servers are external dependencies configured in agent-config-schema.yaml.
+# This schema documents how the framework consumes them.
+
+schema_version: "1.0.0"
+
+# ──────────────────────────────────────────────
+# MCP Integration Architecture
+# ──────────────────────────────────────────────
+integration:
+  description: >
+    The Agent Tools Manager provides a unified interface over Python-native
+    tools and MCP server tools. MCP tools are lazily discovered and
+    registered at first access.
+
+  lifecycle:
+    - step: configuration_load
+      description: >
+        MCP server entries are read from the YAML configuration.
+        No connections are established at this point.
+
+    - step: tool_request
+      description: >
+        When an agent's tool list includes an @server_name/tool_name
+        reference, the Agent Tools Manager checks if the server is
+        already initialized.
+
+    - step: lazy_initialization
+      description: >
+        On first access, the framework starts the MCP server process
+        (stdio) or establishes an HTTP connection. Tool discovery
+        occurs via the MCP protocol's tools/list method.
+
+    - step: tool_registration
+      description: >
+        Discovered tools are registered in the unified tool catalog
+        under their namespaced name (@server_name/tool_name).
+
+    - step: tool_invocation
+      description: >
+        Agent tool calls are routed to the appropriate MCP server.
+        The framework handles serialization, transport, and response
+        parsing.
+
+    - step: cleanup
+      description: >
+        On workflow completion, all MCP server connections are
+        gracefully closed (stdio processes terminated, HTTP
+        connections released).
+
+# ──────────────────────────────────────────────
+# Tool Namespacing
+# ──────────────────────────────────────────────
+namespacing:
+  description: >
+    MCP tools are namespaced to avoid collisions between servers
+    and with Python-native tools.
+  format: "@{server_name}/{tool_name}"
+  examples:
+    - "@my_code_search/search"
+    - "@my_code_search/get_file"
+    - "@my_code_search/list_repos"
+    - "@my_docs/get_document"
+    - "@my_docs/search_metadata"
+    - "@my_wiki/search_articles"
+  resolution: >
+    When an agent calls a tool, the Agent Tools Manager parses the
+    name. Names starting with @ are routed to MCP servers; all others
+    are resolved as Python-native tools.
+
+# ──────────────────────────────────────────────
+# Transport Modes
+# ──────────────────────────────────────────────
+transports:
+  stdio:
+    description: >
+      Local process communication via stdin/stdout JSON-RPC.
+      Used for development and testing.
+    configuration:
+      command:
+        type: string
+        description: Executable to launch
+        example: "<your-mcp-executable>"
+      args:
+        type: array
+        description: Command arguments
+        example: ["--index-path", "/data/indexes"]
+      env:
+        type: object
+        description: Environment variables for the subprocess
+    lifecycle: >
+      The framework spawns the MCP server as a subprocess, communicates
+      via stdin/stdout, and terminates the process on cleanup.
+    auth: >
+      No authentication — local trust model. The MCP server runs
+      with the same user permissions as the framework.
+
+  http:
+    description: >
+      Remote HTTP connection with Server-Sent Events (SSE) for
+      streaming responses. Used for production deployments where
+      MCP servers run as cloud services.
+    configuration:
+      url:
+        type: string
+        format: uri
+        description: MCP server HTTP endpoint
+        example: "https://<your-service>/mcp"
+      headers:
+        type: object
+        description: Additional HTTP headers (e.g., auth tokens)
+        example:
+          Authorization: "Bearer ${API_TOKEN}"
+    lifecycle: >
+      The framework establishes an HTTP connection to the MCP server
+      endpoint and maintains it for the duration of the workflow.
+    auth: >
+      Authentication is handled via HTTP headers (Bearer tokens,
+      SigV4 signatures, API keys). The framework reads credentials
+      from environment variables referenced in the configuration.
+
+# ──────────────────────────────────────────────
+# Error Handling
+# ──────────────────────────────────────────────
+error_handling:
+  connection_failure:
+    description: >
+      If an MCP server cannot be reached during lazy initialization,
+      the framework checks whether the requesting agent declared the
+      tool as required or optional.
+    required_tool: >
+      Agent build fails with a clear error message identifying the
+      unreachable server and the tool that depends on it.
+    optional_tool: >
+      A warning is logged. The agent is built without the tool.
+      If the agent attempts to use it at runtime, the tool call
+      returns an error result (not an exception).
+
+  invocation_failure:
+    description: >
+      If an MCP tool call fails at runtime (timeout, server error,
+      malformed response), the framework returns a structured error
+      to the agent as a tool result, not an exception.
+    error_result:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Error type (timeout, server_error, parse_error)
+        message:
+          type: string
+          description: Human-readable error description
+        server:
+          type: string
+          description: MCP server name
+        tool:
+          type: string
+          description: Tool name that failed
+
+  server_crash:
+    description: >
+      If an MCP server process (stdio) crashes mid-workflow, the
+      framework marks all tools from that server as unavailable.
+      The agent receives error results for subsequent calls to
+      those tools and must adapt its investigation strategy.

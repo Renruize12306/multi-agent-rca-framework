@@ -1,0 +1,79 @@
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#2d3748', 'primaryTextColor': '#fff', 'primaryBorderColor': '#4a5568', 'lineColor': '#718096', 'secondaryColor': '#4299e1', 'tertiaryColor': '#48bb78'}}}%%
+
+graph TB
+    subgraph AgentInfra["Agent Infrastructure Layer"]
+        direction LR
+        AB["Agent Builder<br/>(Fluent API)"]
+        ATM["Agent Tools Manager"]
+        CM["Conversation Manager"]
+    end
+
+    FE_RCA["CLI (Click + Textual TUI)"]
+
+    subgraph Orchestration["Orchestration Layer"]
+        direction LR
+        WF["Workflow<br/>Orchestrator"] --> P0["Phase 0<br/>Prompt Validator"]
+        P0 -->|"sufficient"| P1["Phase 1<br/>Context Agent"]
+        P1 -->|"context"| P2["Phase 2<br/>Investigation Agent"]
+        P2 -->|"delegate"| W1["Worker 1"]
+        P2 -->|"delegate"| W2["Worker N"]
+    end
+
+    subgraph PythonTools["Python Tools"]
+        direction LR
+        LogT["Log Analysis"]
+        ShellT["Shell Execution"]
+        DataT["Data Parser"]
+        ThinkT["think"]
+        DelegateT["delegate"]
+    end
+
+    subgraph MCPTools["MCP Tools (External)"]
+        direction LR
+        CST["Code Search"]
+        DocT["Runbook"]
+        WikiT["Wiki"]
+    end
+
+    subgraph Storage["Storage Layer"]
+        direction LR
+        DB["Report DB<br/>(SQLite)"]
+        CFG["Config<br/>(YAML)"]
+        TPL["Templates<br/>(Jinja2)"]
+    end
+
+    %% Infra supports orchestration
+    AB -->|"builds agents"| Orchestration
+    ATM -->|"provides tools"| Orchestration
+    CM -->|"context control"| Orchestration
+
+    %% CLI entry
+    FE_RCA --> WF
+    FE_RCA -->|"query"| DB
+
+    %% Tools
+    ATM --> PythonTools
+    ATM -->|"stdio / HTTP"| MCPTools
+
+    %% Storage
+    P2 -->|"report"| DB
+    P0 -->|"insufficient"| DB
+    WF --> CFG
+    WF --> TPL
+
+    %% Styling
+    classDef cli fill:#2d3748,stroke:#4a5568,color:#fff
+    classDef phase fill:#4299e1,stroke:#2b6cb0,color:#fff
+    classDef worker fill:#63b3ed,stroke:#3182ce,color:#fff
+    classDef infra fill:#805ad5,stroke:#6b46c1,color:#fff
+    classDef pytool fill:#48bb78,stroke:#38a169,color:#fff
+    classDef mcptool fill:#ed8936,stroke:#dd6b20,color:#fff
+    classDef storage fill:#718096,stroke:#4a5568,color:#fff
+
+    class FE_RCA cli
+    class WF,P0,P1,P2 phase
+    class W1,W2 worker
+    class AB,ATM,CM infra
+    class LogT,ShellT,DataT,ThinkT,DelegateT pytool
+    class CST,DocT,WikiT mcptool
+    class DB,CFG,TPL storage
