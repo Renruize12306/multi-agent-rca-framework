@@ -1,79 +1,52 @@
-%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#2d3748', 'primaryTextColor': '#fff', 'primaryBorderColor': '#4a5568', 'lineColor': '#718096', 'secondaryColor': '#4299e1', 'tertiaryColor': '#48bb78'}}}%%
+%%{init: {'theme': 'base', 'flowchart': {'padding': 30, 'nodeSpacing': 20, 'rankSpacing': 30}, 'themeVariables': { 'primaryColor': '#E8F4FD', 'primaryBorderColor': '#2196F3', 'lineColor': '#546E7A', 'textColor': '#263238', 'fontSize': '13px'}}}%%
 
-graph TB
-    subgraph AgentInfra["Agent Infrastructure Layer"]
+graph TD
+    INPUT["<b>Incident Input</b><br/>Log paths, incident ID, time window"]
+
+    P0["<b>Phase 0: Prompt Validation</b><br/>Sufficient info to investigate?"]
+
+    P1["<b>Phase 1: Context Agent</b><br/>Gather domain knowledge<br/>───────────────────<br/>Tools: code search, docs/wiki,<br/>cloud resource metadata<br/>Model: cost-optimized"]
+
+    P2["<b>Phase 2: Investigation Agent</b><br/>Evidence-based technical analysis<br/>───────────────────<br/>Tools: log analysis, shell, code search,<br/>docs/wiki, cloud access, think, delegate<br/>Model: high-capability"]
+
+    subgraph WORKERS["Delegated Workers"]
         direction LR
-        AB["Agent Builder<br/>(Fluent API)"]
-        ATM["Agent Tools Manager"]
-        CM["Conversation Manager"]
+        W1["Worker 1<br/>e.g. log analysis"]
+        W2["Worker N<br/>e.g. config check"]
     end
 
-    FE_RCA["CLI (Click + Textual TUI)"]
-
-    subgraph Orchestration["Orchestration Layer"]
+    subgraph TOOLS["Investigation Tools"]
         direction LR
-        WF["Workflow<br/>Orchestrator"] --> P0["Phase 0<br/>Prompt Validator"]
-        P0 -->|"sufficient"| P1["Phase 1<br/>Context Agent"]
-        P1 -->|"context"| P2["Phase 2<br/>Investigation Agent"]
-        P2 -->|"delegate"| W1["Worker 1"]
-        P2 -->|"delegate"| W2["Worker N"]
+        T1["Log Analysis"]
+        T2["Shell Execution"]
+        T3["Code Search<br/>(MCP)"]
+        T4["Runbook / Wiki<br/>(MCP)"]
+        T5["Cloud Resources"]
     end
 
-    subgraph PythonTools["Python Tools"]
-        direction LR
-        LogT["Log Analysis"]
-        ShellT["Shell Execution"]
-        DataT["Data Parser"]
-        ThinkT["think"]
-        DelegateT["delegate"]
-    end
+    REPORT["<b>RCA Report</b><br/>Timeline, root cause, evidence chain,<br/>affected components, recommendations"]
 
-    subgraph MCPTools["MCP Tools (External)"]
-        direction LR
-        CST["Code Search"]
-        DocT["Runbook"]
-        WikiT["Wiki"]
-    end
+    FAIL["Exit: INSUFFICIENT_PROMPT"]
 
-    subgraph Storage["Storage Layer"]
-        direction LR
-        DB["Report DB<br/>(SQLite)"]
-        CFG["Config<br/>(YAML)"]
-        TPL["Templates<br/>(Jinja2)"]
-    end
+    INPUT --> P0
+    P0 -->|"sufficient"| P1
+    P0 -->|"insufficient"| FAIL
+    P1 -->|"structured context"| P2
+    P2 -->|"delegate subtasks"| WORKERS
+    WORKERS -->|"findings"| P2
+    P2 --> REPORT
+    TOOLS -.->|"available to"| P2
 
-    %% Infra supports orchestration
-    AB -->|"builds agents"| Orchestration
-    ATM -->|"provides tools"| Orchestration
-    CM -->|"context control"| Orchestration
+    classDef inputStyle fill:#E8F4FD,stroke:#2196F3,stroke-width:2px,color:#0D47A1
+    classDef phaseStyle fill:#BBDEFB,stroke:#1976D2,stroke-width:1px,color:#0D47A1
+    classDef workerStyle fill:#E1BEE7,stroke:#9C27B0,stroke-width:1px,color:#4A148C
+    classDef toolStyle fill:#C8E6C9,stroke:#4CAF50,stroke-width:1px,color:#1B5E20
+    classDef reportStyle fill:#FFF3E0,stroke:#FF9800,stroke-width:2px,color:#E65100
+    classDef failStyle fill:#FFCDD2,stroke:#E53935,stroke-width:1px,color:#B71C1C
 
-    %% CLI entry
-    FE_RCA --> WF
-    FE_RCA -->|"query"| DB
-
-    %% Tools
-    ATM --> PythonTools
-    ATM -->|"stdio / HTTP"| MCPTools
-
-    %% Storage
-    P2 -->|"report"| DB
-    P0 -->|"insufficient"| DB
-    WF --> CFG
-    WF --> TPL
-
-    %% Styling
-    classDef cli fill:#2d3748,stroke:#4a5568,color:#fff
-    classDef phase fill:#4299e1,stroke:#2b6cb0,color:#fff
-    classDef worker fill:#63b3ed,stroke:#3182ce,color:#fff
-    classDef infra fill:#805ad5,stroke:#6b46c1,color:#fff
-    classDef pytool fill:#48bb78,stroke:#38a169,color:#fff
-    classDef mcptool fill:#ed8936,stroke:#dd6b20,color:#fff
-    classDef storage fill:#718096,stroke:#4a5568,color:#fff
-
-    class FE_RCA cli
-    class WF,P0,P1,P2 phase
-    class W1,W2 worker
-    class AB,ATM,CM infra
-    class LogT,ShellT,DataT,ThinkT,DelegateT pytool
-    class CST,DocT,WikiT mcptool
-    class DB,CFG,TPL storage
+    class INPUT inputStyle
+    class P0,P1,P2 phaseStyle
+    class W1,W2 workerStyle
+    class T1,T2,T3,T4,T5 toolStyle
+    class REPORT reportStyle
+    class FAIL failStyle

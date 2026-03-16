@@ -1,197 +1,231 @@
 # Architecture
 
-This document describes the component architecture, multi-phase workflow, agent coordination, and context management strategies of the Multi-Agent RCA Framework.
+This document describes the multi-agent RCA workflow architecture — how phases are sequenced, what tools each agent uses, how subtasks are delegated, and how context is managed across a long investigation. For the engineering rationale behind these choices, see [Design Principles](design-principles.md).
 
-## System Overview
+## Workflow Overview
 
-The framework decomposes root cause analysis into a multi-phase, multi-agent workflow where specialized agents handle distinct responsibilities. It consists of five layers:
+The framework decomposes root cause analysis into a **three-phase, multi-agent workflow**:
 
-1. **CLI / API Layer** — User-facing interface for triggering analysis and managing reports
-2. **Orchestration Layer** — Workflow engine that sequences agent phases and manages lifecycle
-3. **Agent Layer** — Specialized agents (context, investigation, worker) built via a fluent API
-4. **Tool Layer** — Python tools and MCP server tools unified under a single access manager
-5. **Storage Layer** — SQLite-backed report database for persistence, analytics, and export
+| Phase | Agent | Purpose | Model | Exit Condition |
+|-------|-------|---------|-------|----------------|
+| Phase 0 | Prompt Validator | Verify sufficient input (log paths, incident IDs, time window) | Lightweight | Pass: proceed. Fail: `INSUFFICIENT_PROMPT` |
+| Phase 1 | Context Agent | Gather domain knowledge — architecture, runbooks, component relationships | Cost-optimized | Structured context document produced |
+| Phase 2 | Investigation Agent | Evidence-based technical analysis with tool use and delegation | High-capability | RCA report with timeline, root cause, recommendations |
 
-## Component Breakdown
+**Key design**: Phase 1 output is a **structured summary**, not a raw conversation. The investigation agent starts Phase 2 with a clean context window containing only the compressed domain knowledge + original incident description.
 
-### 1. Workflow Orchestrator
+## Phase Details
 
-The orchestrator drives the multi-phase RCA lifecycle. It is responsible for sequencing agent invocations, passing context between phases, and capturing the final report.
+### Phase 0: Prompt Validation
 
-**Phase progression**:
+Before any expensive agent work begins, the workflow validates that the user's prompt contains actionable information:
 
-| Phase | Agent | Purpose | Exit Condition |
-|-------|-------|---------|----------------|
-| Phase 0 | Prompt Validator | Verify sufficient input information | Pass: proceed; Fail: `INSUFFICIENT_PROMPT` |
-| Phase 1 | Context Agent | Build domain knowledge (architecture, runbooks, component relationships) | Structured context document produced |
-| Phase 2 | Investigation Agent | Evidence-based technical analysis with delegation | RCA report with timeline, root cause, recommendations |
+- Log file paths or log source identifiers
+- Incident or ticket identifiers
+- Time window for the incident
+- Target system or service name
 
-**Orchestrator responsibilities**:
-- Load and validate hierarchical YAML configuration
-- Instantiate agents via the Agent Builder
-- Pass Phase 1 output as input context to Phase 2
-- Capture timing, token usage, and status for the report database
-- Handle interruption, model errors, and system errors gracefully
+If any required information is missing, the workflow exits with a specific error message (e.g., "prompt is missing log file paths") rather than proceeding to an investigation that will fail.
 
-### 2. Agent Builder (Fluent API)
+### Phase 1: Context Agent
 
-Declarative agent construction with build-time validation:
+The context agent **gathers and organizes domain knowledge without performing analysis**. This phase is strictly retrieval — the agent collects information, it does not reason about root cause.
 
-```
-AgentBuilder(config, "investigation")
-    .with_tools([tool_names], required=True)
-    .with_system_prompt_func(generator)
-    .with_agent_type(AgentType.DELEGATABLE)
-    .with_conversation_manager(ConversationManagerType.RCA)
-    .with_empty_response_retry(max_retries=2)
-    .build()
-```
+**Tools available**:
 
-| Method | Purpose |
-|--------|---------|
-| `with_tools(names, required)` | Attach tools by name; validates availability at build time |
-| `with_system_prompt_func(fn)` | Attach a callable that generates the system prompt dynamically |
-| `with_agent_type(type)` | Set agent capability: `STANDARD` or `DELEGATABLE` |
-| `with_conversation_manager(type)` | Select context management strategy |
-| `with_model_override(model_id)` | Override the global model for this agent (cost optimization) |
-| `with_empty_response_retry(n)` | Retry on empty model responses up to n times |
-| `build()` | Validate all required fields and construct the agent |
+| Tool | Purpose |
+|------|---------|
+| Code search (MCP) | Understand the codebase — find relevant services, configurations, error handlers |
+| Documentation / Runbook lookup (MCP) | Retrieve operational runbooks, architecture docs, troubleshooting guides |
+| Cloud resource metadata | Describe service topology, instance configurations, deployment state |
 
-**Validation at build time**:
-- All declared tools must be resolvable via the Agent Tools Manager
-- Required tools cause a hard failure if unavailable; optional tools emit a warning
-- System prompt function must be callable
-- Delegatable agents must have a conversation manager configured
+**Output**: A structured context document containing:
+- System architecture overview (components, dependencies, communication patterns)
+- Relevant runbook summaries
+- Component ownership and escalation paths
+- Known failure modes and recent changes
 
-### 3. Agent Tools Manager
+### Phase 2: Investigation Agent
 
-Unified management layer for Python-native tools and MCP server tools:
+The investigation agent performs **deep technical analysis** using the Phase 1 context and the full tool set.
 
-| Capability | Mechanism |
-|-----------|-----------|
-| **Dynamic scoping** | Thread-local storage provides per-agent tool context |
-| **Lazy MCP initialization** | MCP servers start only when their tools are first requested |
-| **Dual transport** | stdio for local development; HTTP for cloud deployment |
-| **Tool namespacing** | MCP tools accessed as `@server_name/tool_name` |
-| **Tool registry** | Central catalog of all available tools (Python + MCP) |
-| **Availability check** | Build-time validation that requested tools exist |
+**Tools available**:
 
-**Python tools** (built-in):
+| Tool | Purpose | When to Use |
+|------|---------|------------|
+| Log analysis | Read, filter, parse log files by pattern/time/severity | Correlating errors, tracing request flows, identifying anomalies |
+| Shell execution | Run allowed commands (`grep`, `awk`, `jq`, `curl`, etc.) | Data extraction, format conversion, quick checks |
+| Code search (MCP) | Search and retrieve specific code files | Tracing error paths, checking configurations, reviewing recent changes |
+| Runbook / Wiki (MCP) | Look up operational documentation | Finding known remediation steps, checking past incident patterns |
+| Cloud resource access | Query cloud APIs for resource state, metrics, configs | Checking service health, scaling status, config drift, recent deployments |
+| `think` | Record observations and evidence before forming conclusions | Building evidence chains, testing hypotheses against evidence |
+| `delegate` | Spawn a worker agent for a focused subtask | Large log analysis, deep code inspection, parallel evidence collection |
 
-| Tool | Purpose | Key Parameters |
-|------|---------|----------------|
-| Log analysis tool | Read and filter log files | path, pattern, time_range, max_lines |
-| Shell execution tool | Execute allowed shell commands for data extraction | command, timeout |
-| Data parser tool | Parse structured data records (e.g., login sessions, binary logs) | path, filters |
-| `think` | Agent scratchpad for structured reasoning | thought (free text) |
-| `delegate` | Spawn a focused worker agent for a subtask | task_description, context |
+**Output**: Structured RCA report (see [`templates/rca-report-template.md`](../templates/rca-report-template.md)).
 
-**MCP tools** (external, configured via YAML):
+## Delegation Pattern
 
-MCP servers expose domain-specific tools (code search, documentation retrieval, wiki access) through the Model Context Protocol. The framework discovers available tools at MCP server initialization and registers them in the unified tool catalog.
-
-> See [`schemas/python-tool-contracts.yaml`](../schemas/python-tool-contracts.yaml) and [`schemas/mcp-tool-integration.yaml`](../schemas/mcp-tool-integration.yaml) for tool interface specifications.
-
-### 4. Conversation Manager (Context Control)
-
-The `RCAConversationManager` implements intelligent context window management to prevent context overflow during long investigations.
-
-**Strategy**: Preserve investigation-critical context while compressing less relevant history.
+The investigation agent can delegate focused subtasks to **worker agents**:
 
 ```
-┌─────────────────────────────────────────────┐
-│ Always Preserved: Initial User Prompt       │
-│ (incident description, log paths, IDs)      │
-├─────────────────────────────────────────────┤
-│ Compressed: Middle Conversation History     │
-│ (chunked summarization of older exchanges)  │
-├─────────────────────────────────────────────┤
-│ Always Preserved: Recent N Messages         │
-│ (latest findings, active analysis thread)   │
-├─────────────────────────────────────────────┤
-│ Always Preserved: Active Tool Results       │
-│ (results from tools invoked in recent turns)│
-└─────────────────────────────────────────────┘
+Investigation Agent (main)
+    │
+    ├── identifies subtask: "analyze 50K-line auth log for session errors"
+    │       │
+    │       └── Worker Agent 1
+    │             input: parent's original prompt + focused task
+    │             tools: log analysis, think
+    │             output: structured findings + evidence references
+    │             → returned to parent
+    │
+    ├── identifies subtask: "check deployment history for config changes"
+    │       │
+    │       └── Worker Agent 2
+    │             input: parent's original prompt + focused task
+    │             tools: cloud resource access, shell execution
+    │             output: structured findings + evidence references
+    │             → returned to parent
+    │
+    └── integrates all findings into RCA report
 ```
 
-**Context reduction pipeline** (triggered when context exceeds threshold):
+**Worker lifecycle**:
+1. Main agent identifies a bounded, detail-intensive subtask
+2. Worker agent is created with the parent's original prompt + focused task description
+3. Worker executes independently with its own context window
+4. Worker returns structured findings (observations, evidence references, status)
+5. Main agent integrates findings into the overall investigation
 
-1. **Large tool result compression**: Tool results exceeding the size threshold (default: 10KB or >30% of context) are replaced with structured summaries
-2. **Chunked summarization**: Middle conversation messages are split into chunks and each chunk is summarized by the model
-3. **Verification**: Post-reduction context size is checked; if still over threshold, the process repeats with more aggressive parameters
+**Why delegation over inline analysis**: A 50K-line log analysis within the main investigation conversation would consume most of the context window, crowding out the broader investigation. Workers keep the main agent focused on synthesis.
 
-**Cloning for delegation**: When a worker agent is spawned, it receives a clone of the parent's conversation manager configuration plus the parent's original prompt for context continuity.
+## Context Management
 
-### 5. Report System
+Long investigations (20+ tool calls) fill the model's context window with tool results and intermediate reasoning. The framework uses a **structured compression strategy**:
 
-Optional report tracking module for auditability. Reports capture status, timing, evidence links, and rerun metadata. Key capabilities:
+### What is preserved
 
-- **Persistence**: Local storage (e.g., SQLite) for investigation results and metadata
-- **Tagging and filtering**: Organize reports by tags; filter by status, date, or custom criteria
-- **Export**: Render reports in configurable output formats (e.g., Markdown, JSON)
-- **Rerun support**: Re-execute a past analysis with the same or modified configuration
+| Category | Treatment | Rationale |
+|----------|-----------|-----------|
+| Initial user prompt | Always preserved in full | This is the anchor — losing it causes the agent to lose focus |
+| Recent N messages | Always preserved | These contain the active analysis thread |
+| Middle conversation | Compressed via chunked summarization | Older context available as summaries |
+| Large tool results (>10KB) | Compressed first | Tool outputs are often verbose and redundant |
 
-> See [`templates/rca-report-template.md`](../templates/rca-report-template.md) for the output report format.
+### Compression pipeline
+
+When context exceeds the threshold:
+
+1. **Large tool result compression** — Results exceeding the size threshold (default: 10KB or >30% of context) are replaced with structured summaries
+2. **Chunked summarization** — Middle conversation messages are split into chunks, each summarized by the model
+3. **Verification** — Post-compression size is checked. If still over threshold, repeat with more aggressive parameters.
+
+### Context for workers
+
+When a worker is spawned, it receives:
+- The parent's original incident prompt (preserved)
+- The focused task description
+- Access to the same tool set (or a specified subset)
+
+The worker does **not** inherit the parent's full conversation history — this is the key benefit. Each worker starts with a clean context window focused on its specific subtask.
 
 ## Data Flow
 
 ```
-[User provides incident description via CLI]
+[User provides incident description]
          │
          ▼
-[Orchestrator: load config, validate prompt (Phase 0)]
+[Phase 0: Validate prompt — sufficient info?]
+    │                        │
+    │ yes                    │ no
+    ▼                        ▼
+[Phase 1: Context Agent]    [Exit: INSUFFICIENT_PROMPT]
+  tools: code search, docs, cloud metadata
+  model: cost-optimized
+  output: structured context document
          │
          ▼
-[Context Agent (Phase 1): gather domain knowledge]
-  │  tools: code_search, documentation, wiki
-  │  model: cost-optimized (e.g., Haiku)
-  │  output: structured context document
-  │
-  ▼
-[Investigation Agent (Phase 2): evidence-based analysis]
-  │  input: Phase 1 context + original prompt
-  │  tools: log analysis, shell execution, code search, docs, think, delegate
-  │  model: high-capability (e.g., Sonnet)
-  │
-  ├── [Worker Agent: focused subtask]
-  │     input: parent context + focused task description
-  │     output: subtask findings returned to parent
-  │
-  ├── [Worker Agent: focused subtask]
-  │     ...
-  │
-  ▼
-[Report Generator: structure findings into RCA report]
+[Phase 2: Investigation Agent]
+  input: Phase 1 context + original prompt
+  tools: log analysis, shell, code search, docs, cloud access, think, delegate
+  model: high-capability
+         │
+         ├── delegate → [Worker: focused subtask] → findings
+         ├── delegate → [Worker: focused subtask] → findings
          │
          ▼
-[Report Database: persist with metadata, timing, tokens]
+[Structured RCA Report]
+  timeline, root cause, evidence chain,
+  affected components, recommendations
 ```
 
-## Delegation Pattern (Detail)
+## Tool Access Patterns
 
-The Investigation Agent can delegate focused subtasks to worker agents when it identifies a self-contained analysis unit:
+Tools are accessed through two mechanisms:
 
-1. **Task identification**: Main agent identifies a bounded subtask (e.g., "analyze authentication errors in this 50K-line log file")
-2. **Worker creation**: A new agent is created with cloned conversation context and the same tool set
-3. **Context transfer**: Worker receives the parent's original incident description plus the focused task instruction
-4. **Isolated execution**: Worker runs with its own context window — its analysis does not pollute the parent's conversation
-5. **Result return**: Worker completes analysis and returns structured findings to the parent
-6. **Integration**: Parent incorporates worker findings into the overall investigation narrative
+### Built-in Python tools
 
-**Why delegation over single-agent deep dive**: A single agent attempting to analyze a 50K-line log within an ongoing investigation will exhaust its context window. Delegation keeps the main agent's context focused on high-level synthesis while workers handle detail-intensive subtasks.
+Direct function calls within the framework. Configured via YAML (allowed commands, timeouts, output limits).
 
-## Configuration Model
+| Tool | Input | Output |
+|------|-------|--------|
+| Log analysis | path, pattern, time_range, max_lines | Matched entries with line numbers, timestamps |
+| Shell execution | command, timeout | stdout, stderr, exit code |
+| Data parser | path, filters | Structured records |
+| `think` | thought (free text) | Acknowledged |
+| `delegate` | task_description, context, tools | Findings, evidence_references, status |
 
-Hierarchical YAML with inheritance:
+> See [`schemas/python-tool-contracts.yaml`](../schemas/python-tool-contracts.yaml) for full interface contracts.
 
+### MCP tools (external)
+
+External services accessed via the Model Context Protocol. Configured in YAML as MCP servers (stdio for local, HTTP for remote). Tools are namespaced as `@server_name/tool_name`.
+
+Common MCP tool categories for RCA:
+
+| Category | Example Tools | Source |
+|----------|--------------|--------|
+| Code search | `@code/search`, `@code/get_file`, `@code/list_repos` | Code search MCP server |
+| Documentation | `@docs/get_document`, `@docs/search_metadata` | Runbook/wiki MCP server |
+| Cloud resources | `@cloud/describe_instance`, `@cloud/get_metrics` | Cloud API MCP server |
+
+> See [`schemas/mcp-tool-integration.yaml`](../schemas/mcp-tool-integration.yaml) for MCP integration patterns.
+
+## Configuration
+
+Hierarchical YAML with global defaults and per-agent overrides:
+
+```yaml
+# Global model defaults
+agent:
+  model:
+    provider: "<your-llm-provider>"
+    model_id: "<your-high-capability-model>"
+    temperature: 0.1
+
+# Per-agent overrides
+agents:
+  context:
+    model:
+      model_id: "<your-cost-optimized-model>"   # cheaper for retrieval
+  investigation:
+    conversation_manager:
+      recent_messages_count: 15
+      tool_result_size_threshold: 10000          # compress results > 10KB
+
+# MCP servers
+mcpServers:
+  my_code_search:
+    type: stdio
+    command: "<your-mcp-executable>"
+  my_docs:
+    type: http
+    url: "https://<your-docs-service>/mcp"
+
+# Tool configuration
+tools:
+  shell_tool:
+    allowed_commands: [grep, awk, jq, curl, cat, head, tail]
+    timeout_seconds: 30
 ```
-Global Defaults (agent.model, agent.conversation_manager)
-    └── Per-Agent Overrides (agents.context.model, agents.investigation.conversation_manager)
-         └── Per-Tool Config (tools.<tool_name>.allowed_commands)
-              └── MCP Server Config (mcpServers.<server_name>.type, .command, .args)
-                   └── Report Config (reports.database_path)
-```
-
-Per-agent model overrides enable cost optimization: the Context Agent can use a smaller, cheaper model for knowledge gathering while the Investigation Agent uses a high-capability model for reasoning.
 
 > See [`schemas/agent-config-schema.yaml`](../schemas/agent-config-schema.yaml) for the full configuration schema.
